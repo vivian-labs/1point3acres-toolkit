@@ -724,6 +724,7 @@ class Browser:
         # still targeting exact DOM text, with no desktop mouse, fallback click or retry.
         label = json.dumps(text)
         target_key = json.dumps('__1p3a_click_' + uuid4().hex)
+        hover_key = json.dumps('__1p3a_hover_' + uuid4().hex)
         matches = """[...document.querySelectorAll('button')].filter(b=>{
                 const r=b.getBoundingClientRect(),s=getComputedStyle(b);
                 return b.textContent.trim()===__LABEL__ && r.width>0 && r.height>0
@@ -735,14 +736,26 @@ class Browser:
             const b=matches[0];b.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
             const r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
             if(!b.contains(document.elementFromPoint(x,y)))return null;
-            window[__KEY__]=b;return {x,y};
-        })()""".replace('__KEY__', target_key).replace('__MATCHES__', matches))
+            const hover=()=>{window[__HOVER__]=true};
+            b.addEventListener('mousemove',hover,true);
+            window[__KEY__]={b,off:()=>b.removeEventListener('mousemove',hover,true)};return {x,y};
+        })()""".replace('__KEY__', target_key).replace('__HOVER__', hover_key).replace('__MATCHES__', matches))
         if not point:
             raise RuntimeError('button_not_ready')
         x, y = point['x'], point['y']
-        self._send(mycdp.input_.dispatch_mouse_event('mouseMoved', x, y))
+        # Browser hit testing lags a scroll: confirm the hover reached the button before pressing.
+        deadline = time.monotonic() + 3
+        while True:
+            self._send(mycdp.input_.dispatch_mouse_event('mouseMoved', x, y))
+            if self.evaluate('!!window[' + hover_key + ']'):
+                break
+            if time.monotonic() >= deadline:
+                self.evaluate('(()=>{window[' + target_key + '].off();delete window[' + target_key + '];})()')
+                raise RuntimeError('button_not_ready')
+            self.sb.sleep(0.2)
         # Hover can reveal an overlay. Refuse before mouse-down if the target changed.
-        ready = self.evaluate("(()=>{const b=window[" + target_key + '];delete window[' + target_key
+        ready = self.evaluate("(()=>{const t=window[" + target_key + '],b=t.b;t.off();delete window[' + target_key
+                              + '];delete window[' + hover_key
                               + '];const matches=' + matches + ';return matches.length===1&&matches[0]===b&&!b.disabled'
                               + '&&b.contains(document.elementFromPoint(' + json.dumps(x) + ',' + json.dumps(y) + '));})()')
         if not ready:
