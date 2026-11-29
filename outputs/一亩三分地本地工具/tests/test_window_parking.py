@@ -14,7 +14,7 @@ WindowState = browser.mycdp.browser.WindowState
 
 class WindowVisibilityTests(unittest.TestCase):
     """The owned Chrome stays out of sight (#5). Windows keeps the off-screen coordinates; macOS cannot, so it
-    minimizes and hands focus back. Everything is synthetic: no Chrome, no CDP socket, no OS calls."""
+    minimizes and hands focus back; Linux hides it on a private screen instead and never moves it. Everything is synthetic: no Chrome, no CDP socket, no OS calls."""
 
     def setUp(self):
         self.browser = browser.Browser(recover_login=False)
@@ -41,8 +41,8 @@ class WindowVisibilityTests(unittest.TestCase):
         self.bring_to_front.assert_not_called()
 
     def test_showing_restores_the_state_before_moving_on_screen(self):
-        for macos in (True, False):
-            with self.subTest(macos=macos), patch('browser.MACOS', macos), patch('browser.WINDOWS', False):
+        for macos, windows in ((True, False), (False, True)):
+            with self.subTest(macos=macos), patch('browser.MACOS', macos), patch('browser.WINDOWS', windows):
                 self.set_bounds.reset_mock()
                 self.focus.reset_mock()
                 self.browser.set_window_visible(True)
@@ -51,6 +51,21 @@ class WindowVisibilityTests(unittest.TestCase):
                     Bounds(left=WINDOW_ON_SCREEN[0], top=WINDOW_ON_SCREEN[1], width=1280, height=900)])
                 self.bring_to_front.assert_called()
                 self.focus.assert_not_called()
+
+    def test_linux_never_moves_or_minimizes_the_window(self):
+        # A minimized Chrome stops drawing there, and Wayland ignores window positions.
+        for visible in (False, True):
+            with self.subTest(visible=visible), patch('browser.MACOS', False), patch('browser.WINDOWS', False):
+                self.browser.set_window_visible(visible)
+        self.set_bounds.assert_not_called()
+        self.bring_to_front.assert_not_called()
+        self.focus.assert_not_called()
+
+    def test_without_xvfb_linux_uses_the_desktop(self):
+        with patch('browser.MACOS', False), patch('browser.WINDOWS', False), patch('browser.shutil.which', return_value=None), \
+                patch('browser.subprocess.Popen') as launch:
+            self.assertEqual(browser._virtual_display(), (None, None))
+        launch.assert_not_called()
 
     def test_windows_keeps_the_off_screen_coordinates(self):
         with patch('browser.WINDOWS', True), patch('browser.MACOS', False):
@@ -124,6 +139,8 @@ class LaunchTests(unittest.TestCase):
         self.replace('browser.Browser.goto')
         self.replace('browser.Browser._activate_page')  # This fixture isolates OS launch and parking behavior.
         self.park = self.replace('browser.Browser._park_window')
+        self.screen = SimpleNamespace(terminate=Mock(), wait=Mock(), kill=Mock())
+        self.display = self.replace('browser._virtual_display', return_value=(self.screen, ':7'))
         self.front = self.replace('browser._front_app', return_value='com.example.editor')
 
     def replace(self, target, *args, **kwargs):
@@ -143,7 +160,33 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn('--window-position=-20000,-20000', self.arguments())
         self.park.assert_called_once()
 
-    def test_other_platforms_launch_as_before(self):
+    def test_linux_launch_draws_on_a_private_screen_and_stops_it(self):
+        with patch('browser.MACOS', False), patch('browser.WINDOWS', False), patch('browser._hidden_window', return_value={}), \
+                patch('browser._lock'), patch.dict('os.environ', {'WAYLAND_DISPLAY': 'wayland-0', 'DISPLAY': ':1'}):
+            with browser.Browser(recover_login=False) as session:
+                self.assertEqual(session.front_app, '')
+                self.screen.terminate.assert_not_called()
+        self.assertIn('--ozone-platform=x11', self.arguments())
+        self.assertNotIn('--window-position=-20000,-20000', self.arguments())
+        env = self.launch.call_args.kwargs['env']
+        self.assertEqual(env['DISPLAY'], ':7')
+        self.assertNotIn('WAYLAND_DISPLAY', env)
+        self.screen.terminate.assert_called_once()
+        self.park.assert_not_called()
+        self.front.assert_not_called()
+
+    def test_linux_on_desktop_skips_the_private_screen(self):
+        with patch('browser.MACOS', False), patch('browser.WINDOWS', False), patch('browser._hidden_window', return_value={}), \
+                patch('browser._lock'):
+            with browser.Browser(recover_login=False, on_desktop=True):
+                pass
+        self.display.assert_not_called()
+        self.assertNotIn('--ozone-platform=x11', self.arguments())
+        self.assertNotIn('env', self.launch.call_args.kwargs)
+        self.park.assert_not_called()
+
+
+    def test_windows_launch_off_screen_without_parking(self):
         with patch('browser.MACOS', False), patch('browser.WINDOWS', True), patch('browser._hidden_window', return_value={}), \
                 patch('browser._lock'):
             with browser.Browser(recover_login=False) as session:

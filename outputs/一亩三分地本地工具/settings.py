@@ -42,7 +42,8 @@ PROFILE = DATA_HOME / 'chrome-profile' if DATA_HOME else RUNTIME_WORKSPACE / 'wo
 PYTHON = RUNTIME_WORKSPACE / 'work' / 'cf-probe-venv' / ('Scripts/python.exe' if WINDOWS else 'bin/python')
 CONFIG_FILE = (DATA_HOME or ROOT) / 'mcp.config.json'
 CHROME = (Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe') if WINDOWS
-          else Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'))
+          else Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome') if MACOS
+          else Path('/usr/bin/google-chrome'))
 CHROME_BUNDLE_ID = 'com.google.Chrome'
 CREDENTIAL_SERVICE = '1point3acres-toolkit'
 ACCOUNT_FILE = STATE / 'account.json'

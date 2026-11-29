@@ -8,7 +8,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/1point3acres-toolkit)](https://pypi.org/project/1point3acres-toolkit/)
 [![CI](https://github.com/vivian-labs/1point3acres-toolkit/actions/workflows/consistency.yml/badge.svg)](https://github.com/vivian-labs/1point3acres-toolkit/actions/workflows/consistency.yml)
-![macOS · Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-4c8bf5)
+![macOS · Windows · Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4c8bf5)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![Chrome](https://img.shields.io/badge/browser-Chrome-4285F4?logo=googlechrome&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -19,7 +19,7 @@
 
 每天自动帮你完成一亩三分地（1point3acres）的 **签到** 和 **每日答题**，成功以当天两项奖励记录为准。电脑可用、登录和网站验证正常、答案能够确定时可自动完成；异常会保留真实状态。它不是把账号交给某个服务器代跑，而是在你电脑上开一个专用的 Chrome，用你自己的登录，按网站流程点按钮，点完还会去积分页确认大米真的到账。
 
-支持 macOS 和 Windows，只需要装好 Chrome 和 Python 3.12。签到答题之外，它还能采集面经、离线搜索、发帖回复，并能接给 Claude Code、Codex 这类 AI 助手用。这些是附加功能，不装不影响签到答题。
+支持 macOS、Windows 和 Linux，只需要装好 Chrome 和 Python 3.12。签到答题之外，它还能采集面经、离线搜索、发帖回复，并能接给 Claude Code、Codex 这类 AI 助手用。这些是附加功能，不装不影响签到答题。
 
 > [!NOTE]
 > 本文讲「它是怎么做的」；具体命令、参数和排错步骤都在 [使用说明](outputs/一亩三分地本地工具/README.md)。
@@ -219,7 +219,7 @@
 
 ![网站的一天按洛杉矶时间算](docs/site-day.svg)
 
-macOS 和 Windows 上定时任务怎么配、健康观察者怎么配，见 [使用说明 › 每日自动运行](outputs/一亩三分地本地工具/README.md#automation)。
+macOS、Windows 和 Linux 上定时任务怎么配、健康观察者怎么配，见 [使用说明 › 每日自动运行](outputs/一亩三分地本地工具/README.md#automation)。
 
 <a id="安全"></a>
 
@@ -227,7 +227,7 @@ macOS 和 Windows 上定时任务怎么配、健康观察者怎么配，见 [使
 
 ![安全与隐私](docs/security.svg)
 
-**密码。** 在终端里隐藏输入一次，macOS 放进登录钥匙串，Windows 用系统加密。两者都和这台电脑、这个用户绑定，换电脑要重新配，拷文件过去没用。密码不进仓库、不进日志、不进 AI 助手的对话。
+**密码。** 在终端里隐藏输入一次，macOS 放进登录钥匙串，Windows 用系统加密，Linux 放进桌面的密钥环（GNOME Keyring / KWallet）。三者都和这台电脑、这个用户绑定，换电脑要重新配，拷文件过去没用。密码不进仓库、不进日志、不进 AI 助手的对话。
 
 ![账号和密码是怎么配置、怎么保存的](docs/password-flow.svg)
 
@@ -301,7 +301,7 @@ uvx --from 1point3acres-toolkit@latest 1point3acres-toolkit-cli info
 4. **配账号、存密码。** 写一个只含用户名和 uid 的账号配置；然后在终端隐藏输入一次密码，交给系统保管。
 5. **登录一次。** 用保管的密码建立登录。不想存密码也可以微信扫码，但之后的日常自动恢复仍需要密码。
 6. **手动跑一次签到答题。** 看到「圆满完成」。出现「题库没题」就按 [自动答题](#答题) 那节补一次答案。
-7. **配定时任务。** 先用 `info` 核对当前版本和调度配置，再让系统每分钟执行 `daily --resume`。macOS 使用 launchd；Windows 仓库版提供 `计划.ps1`，可先用 `-Action Install -WhatIf` 预览，再安装。uvx 版计划调用 `uvx --from 1point3acres-toolkit@latest 1point3acres-toolkit-cli daily --resume`（每次启动检查更新，有网络开销）；pip 版调用 `1point3acres-toolkit-cli daily --resume`。调度器应使用入口的绝对路径，并与 MCP 共用数据目录。同一账号只保留一个每日执行计划，再配离线健康观察，及时发现连续失败。
+7. **配定时任务。** 先用 `info` 核对当前版本和调度配置，再让系统每分钟执行 `daily --resume`。macOS 使用 launchd，Linux 使用 systemd 用户定时器；Windows 仓库版提供 `计划.ps1`，可先用 `-Action Install -WhatIf` 预览，再安装。uvx 版计划调用 `uvx --from 1point3acres-toolkit@latest 1point3acres-toolkit-cli daily --resume`（每次启动检查更新，有网络开销）；pip 版调用 `1point3acres-toolkit-cli daily --resume`。调度器应使用入口的绝对路径，并与 MCP 共用数据目录。同一账号只保留一个每日执行计划，再配离线健康观察，及时发现连续失败。
 
 <a id="其他功能"></a>
 
@@ -394,14 +394,14 @@ uvx --from 1point3acres-toolkit@latest 1point3acres-toolkit-cli info
 | 站点访问 | 页面内调用站点自己的 tRPC 接口（身份、题目、积分流水）；监听网络事件确认签到、答题的响应 | 读接口比解析页面稳；提交只认站点真实响应 |
 | HTML 解析 | beautifulsoup4 4.15.0 | 面经、版面、搜索结果这些老版 Discuz 页面只有 HTML |
 | 数据存储 | SQLite（一个文件）+ 几个 JSON 文件；仓库版在 `work/`，安装版在个人应用数据目录 | 单文件、零配置、可离线查 |
-| 凭据保护 | macOS 登录钥匙串 / Windows DPAPI | 系统级加密，和机器、用户绑定，代码里不出现明文 |
-| 调度 | macOS launchd / Windows 任务计划程序 | 用系统自带的，不装守护进程 |
+| 凭据保护 | macOS 登录钥匙串 / Windows DPAPI / Linux Secret Service | 系统级加密，和机器、用户绑定，代码里不出现明文 |
+| 调度 | macOS launchd / Windows 任务计划程序 / Linux systemd 用户定时器 | 用系统自带的，不装守护进程 |
 | MCP 服务 | mcp 2.2.0 + pydantic 2.13.5，stdio 传输 | 让 Claude Code、Codex 等 AI 客户端调用已登记的工具（清单见 `architecture.json`） |
 | 分发 | PyPI 软件包 `1point3acres-toolkit`，用 hatchling 打包；`server.json` 用于 MCP 官方目录登记 | 一条命令安装，支持 AI 客户端调用 |
 | 本机 OCR | rapidocr-onnxruntime 1.4.4 | 面经里的截图在本机识别文字，不上传 |
 | 时区 | tzdata 2026.3 | Windows 没有系统时区数据库，`zoneinfo` 需要它 |
 | 测试 | Python 标准库 `unittest`，实际用例数见检查报告 | 不引入测试框架；跳过也算失败 |
-| CI | GitHub Actions：Ubuntu 静态检查（构建软件包并核对内容）→ Windows 2022 / 2025 + macOS 15 单元测试 → Windows 2025 + macOS 15 集成测试 → 汇总 | 和本地检查命令跑的是同一个 `check.py` |
+| CI | GitHub Actions：Ubuntu 静态检查（构建软件包并核对内容）→ Windows 2022 / 2025 + macOS 15 + Ubuntu 24.04 单元测试 → Windows 2025 + macOS 15 集成测试 → 汇总 | 和本地检查命令跑的是同一个 `check.py` |
 | 治理 | `architecture.json` 白名单 + `governance.py` 用 AST 扫源码 | 模块依赖、外部库归属、状态字面量、生成文件是否过期，都是机器验，不靠人记 |
 | 配图 | `docs/diagrams.py`，纯标准库生成 SVG | 一套样式画 29 张图，改一处全局生效；深色模式自动适配 |
 

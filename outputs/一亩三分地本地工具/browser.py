@@ -1,7 +1,10 @@
 """One owned Chrome profile; local-only control and bounded website operations."""
 import asyncio
 import json
+import os
 import re
+import select
+import shutil
 from datetime import datetime, timezone
 import socket
 import subprocess
@@ -50,6 +53,38 @@ def _hidden_window():
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
     return {'startupinfo': startup, 'creationflags': subprocess.CREATE_NO_WINDOW}
+
+
+def _virtual_display():
+    """Linux: a private Xvfb screen as (process, display), or (None, None) without Xvfb.
+    Wayland lets no app move its window off-screen, and a minimized Chrome stops drawing."""
+    if WINDOWS or MACOS or not shutil.which('Xvfb'):
+        return None, None
+    read, write = os.pipe()
+    try:
+        process = subprocess.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '1920x1080x24', '-nolisten', 'tcp'],
+                                   pass_fds=(write,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+    finally:
+        os.close(write)
+    with os.fdopen(read) as pipe:
+        number = pipe.readline().strip() if select.select([pipe], [], [], 10)[0] else ''
+    if not number.isdigit():
+        process.kill()
+        process.wait()
+        raise RuntimeError('virtual_display_start_failed')
+    return process, ':' + number
+
+
+def _stop(process, timeout):
+    for stop in (None, process.terminate, process.kill):
+        if stop:
+            stop()
+        try:
+            process.wait(timeout=timeout)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _process_windows(pid):
@@ -104,8 +139,9 @@ def _give_focus_back(bundle_id):
 
 
 class Browser:
-    def __init__(self, *, recover_login=True, deadline=None):
+    def __init__(self, *, recover_login=True, deadline=None, on_desktop=False):
         self.recover_login = recover_login
+        self.on_desktop = on_desktop  # A person must see this window (WeChat scan), so no private Linux screen.
         self.entry_url = SITE + '/next/daily-checkin' if recover_login else SITE
         self.login_attempted = False
         self.wechat = None
@@ -117,6 +153,7 @@ class Browser:
         self.watchdog = None
         self.sb = None
         self.process = None
+        self.display = None
         self.front_app = ''
 
     def __enter__(self):
@@ -151,7 +188,12 @@ class Browser:
             if WINDOWS:
                 arguments.append('--window-position=-20000,-20000')  # Honoured there; macOS clamps a window back on screen.
             self.front_app = _front_app() if MACOS else ''
-            self.process = subprocess.Popen(arguments + ['about:blank'], **_hidden_window(),
+            launch = {}
+            self.display, display = (None, None) if self.on_desktop else _virtual_display()
+            if display:
+                arguments.append('--ozone-platform=x11')
+                launch['env'] = {key: value for key, value in os.environ.items() if key != 'WAYLAND_DISPLAY'} | {'DISPLAY': display}
+            self.process = subprocess.Popen(arguments + ['about:blank'], **_hidden_window(), **launch,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 15
             with requests.Session() as local:
@@ -193,14 +235,11 @@ class Browser:
             except Exception:
                 pass
         if self.process:
-            for stop in (None, self.process.terminate, self.process.kill):
-                if stop:
-                    stop()
-                try:
-                    self.process.wait(timeout=BROWSER_SHUTDOWN_TIMEOUT)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            _stop(self.process, BROWSER_SHUTDOWN_TIMEOUT)
+        if self.display:
+            self.display.terminate()
+            _stop(self.display, BROWSER_SHUTDOWN_TIMEOUT)
+            self.display = None
         try:
             _lock(self.lock, False)
         finally:
@@ -593,7 +632,10 @@ class Browser:
 
     def _place_window(self, visible):
         """On screen and in front, or out of sight: off-screen and hidden on Windows, minimized on macOS with focus
-        handed back to the app that had it."""
+        handed back to the app that had it. Linux leaves the window alone: it is on a private Xvfb screen, or on the
+        desktop when Xvfb is missing, where a minimized Chrome stops drawing."""
+        if not WINDOWS and not MACOS:
+            return
         window, _ = self._cdp(mycdp.browser.get_window_for_target())
         if visible:
             # Leaving the minimized state and moving are two calls: Chrome ignores coordinates sent with a state change.
@@ -902,7 +944,7 @@ def session_login(method=LOGIN_METHOD, wait_seconds=WECHAT_LOGIN_TIMEOUT, qr_pat
             if type(wait_seconds) is not int or not WECHAT_LOGIN_MIN_WAIT <= wait_seconds <= WECHAT_LOGIN_MAX_WAIT:
                 raise RuntimeError('invalid_wait_seconds')
             qr_file = Path(qr_path) if qr_path else WECHAT_QR_FILE
-        browser = Browser(recover_login=False)
+        browser = Browser(recover_login=False, on_desktop=method == 'wechat')
         with browser:
             if method == 'wechat':
                 browser.wechat_login(wait_seconds, qr_file)

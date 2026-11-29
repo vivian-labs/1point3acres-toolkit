@@ -899,7 +899,7 @@ def repo_layout(c: Canvas):
 @diagram('ci-flow', 960, 270, 'CI 流水线')
 def ci_flow(c: Canvas):
     steps = [{'title': '静态检查', 'icon': 'list-check', 'body': ['Ubuntu，几秒钟', '依赖白名单、文件清单、文档链接、密钥扫描；构建一次软件包']},
-             {'title': '单元测试', 'icon': 'cpu', 'body': ['Windows 2022 / 2025、macOS 15', '用例数见报告，含真实钥匙串往返']},
+             {'title': '单元测试', 'icon': 'cpu', 'body': ['Windows 2022 / 2025、macOS 15、Ubuntu 24.04', '用例数见报告，含真实钥匙串往返']},
              {'title': '集成测试', 'icon': 'monitor', 'body': ['Windows 2025、macOS 15', '真实起 MCP 服务、真实开 Chrome；不登录不签到']},
              {'title': '汇总', 'icon': 'check-circle', 'body': ['三个阶段全绿才算通过']}]
     step_row(c, 24, steps, h=158)

@@ -70,8 +70,41 @@ class SecureTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '^keychain_credential_save_failed$'):
                 secure.save_credentials('test_member', 'synthetic-only')
 
-    def test_unsupported_platform_fails_closed(self):
+    def test_linux_backend_uses_secret_service_without_files(self):
+        calls = []
+
+        def fake_run(command, **options):
+            calls.append((command, options.get('input')))
+            return SimpleNamespace(returncode=0, stdout='synthetic-only' if command[1] == 'lookup' else '')
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(secure, 'PLATFORM', 'linux'), patch.object(secure, 'STATE', Path(directory)), \
+                patch.object(secure, 'USERNAME', 'test_member'), patch.object(secure.subprocess, 'run', fake_run):
+            self.assertEqual(secure.save_credentials('test_member', 'synthetic-only'), 'linux_secret_service')
+            self.assertEqual(secure.load_credentials(), {'username': 'test_member', 'password': 'synthetic-only'})
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        (save, typed), (load, _) = calls
+        attributes = ['service', secure.CREDENTIAL_SERVICE, 'account', 'test_member']
+        self.assertEqual(save[:2], [secure.SECRET_TOOL, 'store'])
+        self.assertEqual(save[-4:], attributes)
+        self.assertNotIn('synthetic-only', save)  # The password reaches secret-tool on stdin, never the process list.
+        self.assertEqual(typed, 'synthetic-only')
+        self.assertEqual(load, [secure.SECRET_TOOL, 'lookup', *attributes])
+
+    def test_linux_missing_item_or_tool_fails_closed(self):
         with patch.object(secure, 'PLATFORM', 'linux'), patch.object(secure, 'USERNAME', 'test_member'):
+            with patch.object(secure.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')):
+                with self.assertRaisesRegex(RuntimeError, '^login_required_credentials_not_configured$'):
+                    secure.load_credentials()
+                with self.assertRaisesRegex(RuntimeError, '^keyring_credential_save_failed$'):
+                    secure.save_credentials('test_member', 'synthetic-only')
+            with patch.object(secure.subprocess, 'run', side_effect=FileNotFoundError):
+                for call in (secure.load_credentials, lambda: secure.save_credentials('test_member', 'synthetic-only')):
+                    with self.assertRaisesRegex(RuntimeError, '^secret_tool_not_installed$'):
+                        call()
+
+    def test_unsupported_platform_fails_closed(self):
+        with patch.object(secure, 'PLATFORM', 'freebsd14'), patch.object(secure, 'USERNAME', 'test_member'):
             with self.assertRaisesRegex(RuntimeError, '^unsupported_credential_platform$'):
                 secure.load_credentials()
 
