@@ -103,6 +103,25 @@ class SecureTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, '^secret_tool_not_installed$'):
                         call()
 
+    def test_linux_rejects_control_characters_before_storing(self):
+        with patch.object(secure, 'PLATFORM', 'linux'), patch.object(secure, 'USERNAME', 'test_member'), \
+                patch.object(secure.subprocess, 'run') as run:
+            for password in ('line\rbreak', 'line\nbreak', 'tab\there'):
+                with self.subTest(password=password), self.assertRaisesRegex(ValueError, '^unsupported_password_characters$'):
+                    secure.save_credentials('test_member', password)
+            run.assert_not_called()
+
+    def test_locked_store_times_out_instead_of_waiting_for_a_prompt(self):
+        for platform in ('linux', 'darwin'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(secure, 'PLATFORM', platform), patch.object(secure, 'STATE', Path(directory)), \
+                    patch.object(secure, 'USERNAME', 'test_member'), \
+                    patch.object(secure.subprocess, 'run', side_effect=secure.subprocess.TimeoutExpired('tool', 1)) as run:
+                for call in (secure.load_credentials, lambda: secure.save_credentials('test_member', 'synthetic-only')):
+                    with self.assertRaisesRegex(RuntimeError, '^credential_store_timeout$'):
+                        call()
+                self.assertEqual({entry.kwargs['timeout'] for entry in run.call_args_list}, {secure.CREDENTIAL_STORE_TIMEOUT})
+
     def test_unsupported_platform_fails_closed(self):
         with patch.object(secure, 'PLATFORM', 'freebsd14'), patch.object(secure, 'USERNAME', 'test_member'):
             with self.assertRaisesRegex(RuntimeError, '^unsupported_credential_platform$'):

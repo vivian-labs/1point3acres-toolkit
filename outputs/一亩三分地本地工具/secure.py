@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 from ctypes import wintypes
-from settings import STATE, USERNAME, CREDENTIAL_SERVICE
+from settings import STATE, USERNAME, CREDENTIAL_SERVICE, CREDENTIAL_STORE_TIMEOUT
 
 PLATFORM = sys.platform
 SECURITY = '/usr/bin/security'
@@ -43,17 +43,25 @@ def storage_backend():
     raise RuntimeError('unsupported_credential_platform')
 
 
-def _security(*arguments, stdin=None):
-    result = subprocess.run([SECURITY, *arguments], capture_output=True, text=True, input=stdin)
+def _run(command, stdin, **options):
+    # A locked keychain or keyring waits for an unlock prompt that nobody may answer.
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, input=stdin, timeout=CREDENTIAL_STORE_TIMEOUT,
+                                **options)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('credential_store_timeout') from None
     return result.returncode, result.stdout
+
+
+def _security(*arguments, stdin=None):
+    return _run([SECURITY, *arguments], stdin)
 
 
 def _secret_tool(*arguments, stdin=None):
     try:
-        result = subprocess.run([SECRET_TOOL, *arguments], capture_output=True, text=True, input=stdin)
+        return _run([SECRET_TOOL, *arguments], stdin, encoding='utf-8')
     except FileNotFoundError:
         raise RuntimeError('secret_tool_not_installed') from None
-    return result.returncode, result.stdout
 
 
 def _secret_attributes(username):
@@ -70,6 +78,8 @@ def save_credentials(username, password):
         (STATE / 'credentials.dpapi').write_bytes(encrypted)
         return backend
     if backend == 'linux_secret_service':
+        if not password.isprintable():  # Text-mode reads turn '\r' into '\n'.
+            raise ValueError('unsupported_password_characters')
         # secret-tool takes all of a piped stdin as the secret, so no trailing newline.
         code, _ = _secret_tool('store', '--label=' + CREDENTIAL_SERVICE, *_secret_attributes(username), stdin=password)
         if code:

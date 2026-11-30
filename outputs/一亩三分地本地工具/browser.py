@@ -3,8 +3,10 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import select
 import shutil
+import struct
 from datetime import datetime, timezone
 import socket
 import subprocess
@@ -55,25 +57,41 @@ def _hidden_window():
     return {'startupinfo': startup, 'creationflags': subprocess.CREATE_NO_WINDOW}
 
 
-def _virtual_display():
-    """Linux: a private Xvfb screen as (process, display), or (None, None) without Xvfb.
+def _write_xauthority(path, cookie):
+    # FamilyWild with no address or display number: Xlib matches it for whichever display Xvfb picks.
+    fields = (b'', b'', b'MIT-MAGIC-COOKIE-1', cookie)
+    record = struct.pack('>H', 0xFFFF) + b''.join(struct.pack('>H', len(field)) + field for field in fields)
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as handle:
+        handle.write(record)
+
+
+def _virtual_display(authority):
+    """Linux: a private Xvfb screen as (process, display), or (None, None) when Xvfb is not installed.
     Wayland lets no app move its window off-screen, and a minimized Chrome stops drawing."""
     if WINDOWS or MACOS or not shutil.which('Xvfb'):
         return None, None
+    _write_xauthority(authority, secrets.token_bytes(16))  # Without a cookie any local user could drive the screen.
+    process = None
     read, write = os.pipe()
     try:
-        process = subprocess.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '1920x1080x24', '-nolisten', 'tcp'],
+        process = subprocess.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '1920x1080x24', '-nolisten', 'tcp',
+                                    '-auth', str(authority)],
                                    pass_fds=(write,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
     finally:
         os.close(write)
     with os.fdopen(read) as pipe:
-        number = pipe.readline().strip() if select.select([pipe], [], [], 10)[0] else ''
-    if not number.isdigit():
+        number = pipe.readline().strip() if process and select.select([pipe], [], [], 10)[0] else ''
+    if number.isdigit():
+        return process, ':' + number
+    if process:
         process.kill()
         process.wait()
-        raise RuntimeError('virtual_display_start_failed')
-    return process, ':' + number
+    authority.unlink(missing_ok=True)
+    raise RuntimeError('virtual_display_start_failed')  # Installed but broken: never fall back to the desktop silently.
 
 
 def _stop(process, timeout):
@@ -154,6 +172,7 @@ class Browser:
         self.sb = None
         self.process = None
         self.display = None
+        self.authority = None
         self.front_app = ''
 
     def __enter__(self):
@@ -189,10 +208,12 @@ class Browser:
                 arguments.append('--window-position=-20000,-20000')  # Honoured there; macOS clamps a window back on screen.
             self.front_app = _front_app() if MACOS else ''
             launch = {}
-            self.display, display = (None, None) if self.on_desktop else _virtual_display()
+            self.authority = STATE / 'xvfb.auth'
+            self.display, display = (None, None) if self.on_desktop else _virtual_display(self.authority)
             if display:
                 arguments.append('--ozone-platform=x11')
-                launch['env'] = {key: value for key, value in os.environ.items() if key != 'WAYLAND_DISPLAY'} | {'DISPLAY': display}
+                launch['env'] = ({key: value for key, value in os.environ.items() if key != 'WAYLAND_DISPLAY'}
+                                 | {'DISPLAY': display, 'XAUTHORITY': str(self.authority)})
             self.process = subprocess.Popen(arguments + ['about:blank'], **_hidden_window(), **launch,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 15
@@ -240,6 +261,7 @@ class Browser:
             self.display.terminate()
             _stop(self.display, BROWSER_SHUTDOWN_TIMEOUT)
             self.display = None
+            self.authority.unlink(missing_ok=True)
         try:
             _lock(self.lock, False)
         finally:

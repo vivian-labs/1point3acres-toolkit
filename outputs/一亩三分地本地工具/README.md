@@ -2,7 +2,7 @@
 
 在自己的电脑上跑一亩三分地的每日签到、每日答题，以及 Stripe 面经采集、离线搜索和导出。用命令行，也能接入支持本地 stdio 的 MCP 客户端；两者共用同一份账号会话和资料库。
 
-支持 **macOS、Windows 与 Linux**，都需要 **Chrome + Git + Python 3.12**。账号身份、密码、浏览器会话和数据库只留在本机：密码在 macOS 存进登录钥匙串、在 Windows 用 DPAPI 加密、在 Linux 通过 `secret-tool` 存进桌面密钥环，都不写进仓库。Linux 需要官方 Google Chrome（`/usr/bin/google-chrome`）和 `secret-tool`（Debian/Ubuntu：`sudo apt install libsecret-tools`；Fedora：`sudo dnf install libsecret`）。推荐再装 Xvfb（Debian/Ubuntu：`sudo apt install xvfb`；Fedora：`sudo dnf install xorg-x11-server-Xvfb`）：装了之后专用 Chrome 画在一块只属于本工具的虚拟屏幕上，不出现在桌面；没装时窗口会在图形桌面上显示整个运行过程。
+支持 **macOS、Windows 与 Linux**，都需要 **Chrome + Git + Python 3.12**。账号身份、密码、浏览器会话和数据库只留在本机：密码在 macOS 存进登录钥匙串、在 Windows 用 DPAPI 加密、在 Linux 通过 `secret-tool` 存进桌面密钥环，都不写进仓库。Linux 需要官方 Google Chrome（`/usr/bin/google-chrome`）和 `secret-tool`（Debian/Ubuntu：`sudo apt install libsecret-tools`；Fedora：`sudo dnf install libsecret`）。推荐再装 Xvfb（Debian/Ubuntu：`sudo apt install xvfb`；Fedora：`sudo dnf install xorg-x11-server-Xvfb`）：装了之后专用 Chrome 画在一块只属于本工具的虚拟屏幕上，不出现在桌面；没装时窗口会在图形桌面上显示整个运行过程；装了却启动失败时运行直接报 `virtual_display_start_failed`，不会改到桌面上跑。
 
 依赖清单见 [requirements.txt](./requirements.txt)。想先看带图的原理讲解（签到、答题、奖励核对、失败重试、调度各是怎么做的），读仓库根目录的 [README](../../README.md)；本文是操作手册。
 
@@ -200,7 +200,7 @@ python -X utf8 corpus.py --sources ../../work/corpus-inputs/sources.json --input
 
 提取器不联网；再次核验固定源文件哈希、过滤、去重，校验完整结果后原子替换。没有候选、文件损坏或超过 4 MB 时拒绝更新。修改筛选或源版本后应走正常 PR、对应回归与 CI，并同步这里的实际数量。原始文本缓存和使用历史不提交 Git；语料更新计入运行指纹，并包含在自动准备的新版本中。已安装 1.2.0 启动器后，常驻 MCP 会在当前调用结束后使用通过 CI 的新语料，无需为每次语料变更单独发布软件包。
 
-**密码**：交互输入一次，存进钥匙串 / DPAPI / Linux 密钥环。下面这行用 Python 的隐藏输入读取密码、按 `account.json` 的用户名封装后交给 `save-credentials`，密码不进 shell 历史，macOS 上也不进 `security` 的命令行参数（钥匙串只接受可打印 ASCII 口令，其他字符会报 `unsupported_password_characters`）。在仓库根目录执行。
+**密码**：交互输入一次，存进钥匙串 / DPAPI / Linux 密钥环。下面这行用 Python 的隐藏输入读取密码、按 `account.json` 的用户名封装后交给 `save-credentials`，密码不进 shell 历史，macOS 上也不进 `security` 的命令行参数（钥匙串只接受可打印 ASCII 口令，Linux 不接受换行、制表等控制字符，否则报 `unsupported_password_characters`）。在仓库根目录执行。
 
 macOS / Linux：
 
@@ -214,7 +214,7 @@ Windows（PowerShell）：
 work\cf-probe-venv\Scripts\python.exe -c "import json,getpass;a=json.load(open('work/local-toolkit-state/account.json',encoding='utf-8-sig'));print(json.dumps({'username':a['username'],'password':getpass.getpass('论坛密码: ')}))" | & 'outputs\一亩三分地本地工具\运行.cmd' save-credentials
 ```
 
-成功返回 `status=complete`，`credential_storage` 为 `macos_keychain`、`windows_dpapi` 或 `linux_secret_service`。Linux 上报 `secret_tool_not_installed` 时先装 `secret-tool`。改过论坛密码就重跑这一段。微信注册的账号先在网站或公众号设置一个登录密码再用。
+成功返回 `status=complete`，`credential_storage` 为 `macos_keychain`、`windows_dpapi` 或 `linux_secret_service`。Linux 上报 `secret_tool_not_installed` 时先装 `secret-tool`。报 `credential_store_timeout` 说明钥匙串或密钥环被锁、在等解锁弹窗，60 秒内没解锁就放弃；解锁后重试。改过论坛密码就重跑这一段。微信注册的账号先在网站或公众号设置一个登录密码再用。
 
 <a id="multi-account"></a>
 
@@ -372,7 +372,7 @@ macOS LaunchAgent 样例，存为 `~/Library/LaunchAgents/local.1point3acres-too
 开发者使用源码时，将 `ProgramArguments` 改为仓库内 `运行.sh` 的绝对路径、`daily`、`--resume`，并使数据目录与源码版 MCP 一致。1.2.0 起，这种入口也通过同一启动器更新；开发分支应设置 `ONEPOINT3ACRES_AUTO_UPDATE=0`。
 
 - **macOS 可选加固（写在本机包装脚本里，不进仓库）**：合盖后的短暂后台唤醒（DarkWake）里也可能触发计划，脚本开头加 `pmset -g systemstate | grep -q Graphics || exit 0` 可以避开；用 `caffeinate -i` 包住运行命令能防止空闲睡眠（合盖仍会睡，只是减少中途被打断的概率）。另外，工具的 Chrome 在后台运行时，从 Dock / Spotlight 打开 Chrome 会进入工具的专用配置目录（同一个应用只保留一个实例）：想开自己的 Chrome，等任务结束，或用 `open -na "Google Chrome"` 另起一个实例；如果发现自己的登录落进了 `work/account-browser/chrome-profile`，在那个实例里退出登录即可。
-- **macOS 窗口行为**：系统不允许把窗口放到屏幕外，所以专用 Chrome 启动瞬间会短暂出现并切到前台（约 1 秒），随后自动最小化到 Dock、把焦点还给你之前正在用的应用；这个瞬间无法消除。微信扫码登录时窗口会被调到屏幕上，结束后同样最小化。Windows 上窗口始终隐藏。Linux 装了 Xvfb 时，专用 Chrome 在私有虚拟屏幕上运行，桌面上什么都不出现；微信扫码登录例外，窗口直接显示在桌面上。没装 Xvfb 时窗口显示在桌面上：Wayland 不允许程序把窗口移到屏幕外，最小化后 Chrome 又会停止绘制页面、点击不可靠，所以不隐藏。
+- **macOS 窗口行为**：系统不允许把窗口放到屏幕外，所以专用 Chrome 启动瞬间会短暂出现并切到前台（约 1 秒），随后自动最小化到 Dock、把焦点还给你之前正在用的应用；这个瞬间无法消除。微信扫码登录时窗口会被调到屏幕上，结束后同样最小化。Windows 上窗口始终隐藏。Linux 装了 Xvfb 时，专用 Chrome 在私有虚拟屏幕上运行，桌面上什么都不出现，这块屏幕要凭每次随机生成的口令才能连，本机其他用户看不到也操作不了；微信扫码登录例外，窗口直接显示在桌面上。没装 Xvfb 时窗口显示在桌面上：Wayland 不允许程序把窗口移到屏幕外，最小化后 Chrome 又会停止绘制页面、点击不可靠，所以不隐藏。
 
 ### Linux：systemd 用户定时器（默认自动更新）
 

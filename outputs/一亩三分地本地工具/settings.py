@@ -46,6 +46,7 @@ CHROME = (Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe') if WIND
           else Path('/usr/bin/google-chrome'))
 CHROME_BUNDLE_ID = 'com.google.Chrome'
 CREDENTIAL_SERVICE = '1point3acres-toolkit'
+CREDENTIAL_STORE_TIMEOUT = 60
 ACCOUNT_FILE = STATE / 'account.json'
 LEARNED_ANSWERS_NAME = 'learned-answers.json'
 UPDATE_REPOSITORY = 'vivian-labs/1point3acres-toolkit'
