@@ -210,7 +210,12 @@ class ReaderIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, '^button_not_ready$'):
                     session.click_text('提交签到')
                 self.assertEqual(session.evaluate('window.accepted'), 1)
-                session.evaluate("document.body.lastElementChild.remove();document.getElementById('target').textContent='__KEY__'")
+                session.evaluate("""document.body.lastElementChild.remove();
+                    window.blockHover=e=>e.stopPropagation();window.addEventListener('mousemove',blockHover,true)""")
+                with self.assertRaisesRegex(RuntimeError, '^button_not_ready$'):
+                    session.click_text('提交签到')  # Hover never reaches the button: no press is sent.
+                self.assertEqual(session.evaluate('window.accepted'), 1)
+                session.evaluate("window.removeEventListener('mousemove',blockHover,true);document.getElementById('target').textContent='__KEY__'")
                 session.click_text('__KEY__')
                 self.assertEqual(session.evaluate('window.accepted'), 2)
             finally:

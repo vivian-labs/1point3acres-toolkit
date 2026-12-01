@@ -31,6 +31,7 @@ class WechatLoginTests(unittest.TestCase):
         self.replace('browser.USERNAME', USER['username'])
         self.replace('browser.ACCOUNT_UID', USER['uid'])
         self.launch = self.replace('browser.subprocess.Popen')
+        self.display = self.replace('browser._virtual_display', return_value=(None, None))
         self.replace('browser.requests.Session')
         chrome = self.replace('browser.sb_cdp.Chrome')
         chrome.return_value.loop.run_until_complete.side_effect = lambda awaitable: awaitable.close()
@@ -89,6 +90,7 @@ class WechatLoginTests(unittest.TestCase):
         self.assertIsNone(result['wechat'])
         self.window.assert_not_called()
         self.capture.assert_not_called()
+        self.display.assert_not_called()  # A scan needs a window a person can see.
         self.assertEqual([call.args for call in self.navigate.call_args_list], [(browser.SITE,)])
 
     def test_missing_official_frame_stops_before_anything_is_shown(self):

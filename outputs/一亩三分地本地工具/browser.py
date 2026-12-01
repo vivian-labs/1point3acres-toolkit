@@ -1,7 +1,12 @@
 """One owned Chrome profile; local-only control and bounded website operations."""
 import asyncio
 import json
+import os
 import re
+import secrets
+import select
+import shutil
+import struct
 from datetime import datetime, timezone
 import socket
 import subprocess
@@ -50,6 +55,54 @@ def _hidden_window():
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
     return {'startupinfo': startup, 'creationflags': subprocess.CREATE_NO_WINDOW}
+
+
+def _write_xauthority(path, cookie):
+    # FamilyWild with no address or display number: Xlib matches it for whichever display Xvfb picks.
+    fields = (b'', b'', b'MIT-MAGIC-COOKIE-1', cookie)
+    record = struct.pack('>H', 0xFFFF) + b''.join(struct.pack('>H', len(field)) + field for field in fields)
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as handle:
+        handle.write(record)
+
+
+def _virtual_display(authority):
+    """Linux: a private Xvfb screen as (process, display), or (None, None) when Xvfb is not installed.
+    Wayland lets no app move its window off-screen, and a minimized Chrome stops drawing."""
+    if WINDOWS or MACOS or not shutil.which('Xvfb'):
+        return None, None
+    _write_xauthority(authority, secrets.token_bytes(16))  # Without a cookie any local user could drive the screen.
+    process = None
+    read, write = os.pipe()
+    try:
+        process = subprocess.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '1920x1080x24', '-nolisten', 'tcp',
+                                    '-auth', str(authority)],
+                                   pass_fds=(write,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    finally:
+        os.close(write)
+    with os.fdopen(read) as pipe:
+        number = pipe.readline().strip() if process and select.select([pipe], [], [], 10)[0] else ''
+    if number.isdigit():
+        return process, ':' + number
+    if process:
+        process.kill()
+        process.wait()
+    authority.unlink(missing_ok=True)
+    raise RuntimeError('virtual_display_start_failed')  # Installed but broken: never fall back to the desktop silently.
+
+
+def _stop(process, timeout):
+    for stop in (None, process.terminate, process.kill):
+        if stop:
+            stop()
+        try:
+            process.wait(timeout=timeout)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _process_windows(pid):
@@ -104,8 +157,9 @@ def _give_focus_back(bundle_id):
 
 
 class Browser:
-    def __init__(self, *, recover_login=True, deadline=None):
+    def __init__(self, *, recover_login=True, deadline=None, on_desktop=False):
         self.recover_login = recover_login
+        self.on_desktop = on_desktop  # A person must see this window (WeChat scan), so no private Linux screen.
         self.entry_url = SITE + '/next/daily-checkin' if recover_login else SITE
         self.login_attempted = False
         self.wechat = None
@@ -117,6 +171,8 @@ class Browser:
         self.watchdog = None
         self.sb = None
         self.process = None
+        self.display = None
+        self.authority = None
         self.front_app = ''
 
     def __enter__(self):
@@ -151,7 +207,14 @@ class Browser:
             if WINDOWS:
                 arguments.append('--window-position=-20000,-20000')  # Honoured there; macOS clamps a window back on screen.
             self.front_app = _front_app() if MACOS else ''
-            self.process = subprocess.Popen(arguments + ['about:blank'], **_hidden_window(),
+            launch = {}
+            self.authority = STATE / 'xvfb.auth'
+            self.display, display = (None, None) if self.on_desktop else _virtual_display(self.authority)
+            if display:
+                arguments.append('--ozone-platform=x11')
+                launch['env'] = ({key: value for key, value in os.environ.items() if key != 'WAYLAND_DISPLAY'}
+                                 | {'DISPLAY': display, 'XAUTHORITY': str(self.authority)})
+            self.process = subprocess.Popen(arguments + ['about:blank'], **_hidden_window(), **launch,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 15
             with requests.Session() as local:
@@ -193,14 +256,12 @@ class Browser:
             except Exception:
                 pass
         if self.process:
-            for stop in (None, self.process.terminate, self.process.kill):
-                if stop:
-                    stop()
-                try:
-                    self.process.wait(timeout=BROWSER_SHUTDOWN_TIMEOUT)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            _stop(self.process, BROWSER_SHUTDOWN_TIMEOUT)
+        if self.display:
+            self.display.terminate()
+            _stop(self.display, BROWSER_SHUTDOWN_TIMEOUT)
+            self.display = None
+            self.authority.unlink(missing_ok=True)
         try:
             _lock(self.lock, False)
         finally:
@@ -593,7 +654,10 @@ class Browser:
 
     def _place_window(self, visible):
         """On screen and in front, or out of sight: off-screen and hidden on Windows, minimized on macOS with focus
-        handed back to the app that had it."""
+        handed back to the app that had it. Linux leaves the window alone: it is on a private Xvfb screen, or on the
+        desktop when Xvfb is missing, where a minimized Chrome stops drawing."""
+        if not WINDOWS and not MACOS:
+            return
         window, _ = self._cdp(mycdp.browser.get_window_for_target())
         if visible:
             # Leaving the minimized state and moving are two calls: Chrome ignores coordinates sent with a state change.
@@ -724,6 +788,7 @@ class Browser:
         # still targeting exact DOM text, with no desktop mouse, fallback click or retry.
         label = json.dumps(text)
         target_key = json.dumps('__1p3a_click_' + uuid4().hex)
+        hover_key = json.dumps('__1p3a_hover_' + uuid4().hex)
         matches = """[...document.querySelectorAll('button')].filter(b=>{
                 const r=b.getBoundingClientRect(),s=getComputedStyle(b);
                 return b.textContent.trim()===__LABEL__ && r.width>0 && r.height>0
@@ -735,14 +800,26 @@ class Browser:
             const b=matches[0];b.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
             const r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
             if(!b.contains(document.elementFromPoint(x,y)))return null;
-            window[__KEY__]=b;return {x,y};
-        })()""".replace('__KEY__', target_key).replace('__MATCHES__', matches))
+            const hover=()=>{window[__HOVER__]=true};
+            b.addEventListener('mousemove',hover,true);
+            window[__KEY__]={b,off:()=>b.removeEventListener('mousemove',hover,true)};return {x,y};
+        })()""".replace('__KEY__', target_key).replace('__HOVER__', hover_key).replace('__MATCHES__', matches))
         if not point:
             raise RuntimeError('button_not_ready')
         x, y = point['x'], point['y']
-        self._send(mycdp.input_.dispatch_mouse_event('mouseMoved', x, y))
+        # Browser hit testing lags a scroll: confirm the hover reached the button before pressing.
+        deadline = time.monotonic() + 3
+        while True:
+            self._send(mycdp.input_.dispatch_mouse_event('mouseMoved', x, y))
+            if self.evaluate('!!window[' + hover_key + ']'):
+                break
+            if time.monotonic() >= deadline:
+                self.evaluate('(()=>{window[' + target_key + '].off();delete window[' + target_key + '];})()')
+                raise RuntimeError('button_not_ready')
+            self.sb.sleep(0.2)
         # Hover can reveal an overlay. Refuse before mouse-down if the target changed.
-        ready = self.evaluate("(()=>{const b=window[" + target_key + '];delete window[' + target_key
+        ready = self.evaluate("(()=>{const t=window[" + target_key + '],b=t.b;t.off();delete window[' + target_key
+                              + '];delete window[' + hover_key
                               + '];const matches=' + matches + ';return matches.length===1&&matches[0]===b&&!b.disabled'
                               + '&&b.contains(document.elementFromPoint(' + json.dumps(x) + ',' + json.dumps(y) + '));})()')
         if not ready:
@@ -889,7 +966,7 @@ def session_login(method=LOGIN_METHOD, wait_seconds=WECHAT_LOGIN_TIMEOUT, qr_pat
             if type(wait_seconds) is not int or not WECHAT_LOGIN_MIN_WAIT <= wait_seconds <= WECHAT_LOGIN_MAX_WAIT:
                 raise RuntimeError('invalid_wait_seconds')
             qr_file = Path(qr_path) if qr_path else WECHAT_QR_FILE
-        browser = Browser(recover_login=False)
+        browser = Browser(recover_login=False, on_desktop=method == 'wechat')
         with browser:
             if method == 'wechat':
                 browser.wechat_login(wait_seconds, qr_file)

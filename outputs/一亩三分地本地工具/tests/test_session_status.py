@@ -31,6 +31,7 @@ class SessionStatusTests(unittest.TestCase):
         self.replace('browser.USERNAME', USER['username'])
         self.replace('browser.ACCOUNT_UID', USER['uid'])
         self.launch = self.replace('browser.subprocess.Popen')
+        self.replace('browser._virtual_display', return_value=(None, None))
         self.replace('browser.requests.Session')
         chrome = self.replace('browser.sb_cdp.Chrome')
         chrome.return_value.loop.run_until_complete.side_effect = lambda awaitable: awaitable.close()

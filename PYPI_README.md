@@ -9,7 +9,7 @@ The full documentation, in Chinese, is in the repository: https://github.com/viv
 
 ## Requirements
 
-- macOS or Windows with Google Chrome installed
+- macOS, Windows or Linux with Google Chrome installed (Linux: `/usr/bin/google-chrome` and `secret-tool`; with `Xvfb` installed the browser runs on a private virtual screen instead of the desktop)
 - Python 3.12
 - Git for the automatic source update channel
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) for the recommended uvx launcher
@@ -92,7 +92,7 @@ compatible workers through the source updater. Retries require identical existin
 ## Where it keeps things
 
 An installed copy writes everything to one per-user directory: `~/Library/Application Support/1point3acres-toolkit`
-on macOS, `%LOCALAPPDATA%\1point3acres-toolkit` on Windows. Set `ONEPOINT3ACRES_HOME` to move it. Inside it:
+on macOS, `%LOCALAPPDATA%\1point3acres-toolkit` on Windows, `~/.local/share/1point3acres-toolkit` on Linux. Set `ONEPOINT3ACRES_HOME` to move it. Inside it:
 
 - `state/account.json`: your forum username and numeric uid, the only account facts stored in a file
 - `chrome-profile/`: the dedicated Chrome profile that holds the login session
@@ -101,7 +101,7 @@ on macOS, `%LOCALAPPDATA%\1point3acres-toolkit` on Windows. Set `ONEPOINT3ACRES_
 - `updates/`: private source checkouts, dependency environments and the atomic active-version pointer
 
 The forum password never goes in a file. Store it once with `1point3acres-toolkit-cli save-credentials`, which reads a
-JSON object with `username` and `password` on standard input and keeps it in the macOS Keychain or Windows DPAPI.
+JSON object with `username` and `password` on standard input and keeps it in the macOS Keychain, Windows DPAPI or the Linux Secret Service.
 
 ## What it will not do
 

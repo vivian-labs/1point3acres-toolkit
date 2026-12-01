@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +15,8 @@ WindowState = browser.mycdp.browser.WindowState
 
 class WindowVisibilityTests(unittest.TestCase):
     """The owned Chrome stays out of sight (#5). Windows keeps the off-screen coordinates; macOS cannot, so it
-    minimizes and hands focus back. Everything is synthetic: no Chrome, no CDP socket, no OS calls."""
+    minimizes and hands focus back; Linux hides it on a private screen instead and never moves it. Everything is
+    synthetic: no Chrome, no CDP socket, no OS calls."""
 
     def setUp(self):
         self.browser = browser.Browser(recover_login=False)
@@ -41,8 +43,8 @@ class WindowVisibilityTests(unittest.TestCase):
         self.bring_to_front.assert_not_called()
 
     def test_showing_restores_the_state_before_moving_on_screen(self):
-        for macos in (True, False):
-            with self.subTest(macos=macos), patch('browser.MACOS', macos), patch('browser.WINDOWS', False):
+        for macos, windows in ((True, False), (False, True)):
+            with self.subTest(macos=macos, windows=windows), patch('browser.MACOS', macos), patch('browser.WINDOWS', windows):
                 self.set_bounds.reset_mock()
                 self.focus.reset_mock()
                 self.browser.set_window_visible(True)
@@ -51,6 +53,22 @@ class WindowVisibilityTests(unittest.TestCase):
                     Bounds(left=WINDOW_ON_SCREEN[0], top=WINDOW_ON_SCREEN[1], width=1280, height=900)])
                 self.bring_to_front.assert_called()
                 self.focus.assert_not_called()
+
+    def test_linux_never_moves_or_minimizes_the_window(self):
+        # A minimized Chrome stops drawing there, and Wayland ignores window positions.
+        for visible in (False, True):
+            with self.subTest(visible=visible), patch('browser.MACOS', False), patch('browser.WINDOWS', False):
+                self.browser.set_window_visible(visible)
+        self.set_bounds.assert_not_called()
+        self.bring_to_front.assert_not_called()
+        self.focus.assert_not_called()
+
+    def test_without_xvfb_linux_uses_the_desktop(self):
+        with patch('browser.MACOS', False), patch('browser.WINDOWS', False), patch('browser.shutil.which', return_value=None), \
+                patch('browser.subprocess.Popen') as launch:
+            self.assertEqual(browser._virtual_display(Path('unused')), (None, None))
+        launch.assert_not_called()
+
 
     def test_windows_keeps_the_off_screen_coordinates(self):
         with patch('browser.WINDOWS', True), patch('browser.MACOS', False):
@@ -61,6 +79,54 @@ class WindowVisibilityTests(unittest.TestCase):
     def test_parking_is_best_effort(self):
         with patch('browser.Browser.set_window_visible', side_effect=RuntimeError('no window')):
             self.browser._park_window()  # A window left visible must not fail the run.
+
+
+class VirtualDisplayTests(unittest.TestCase):
+    """Xvfb is faked: it reports its display number through the real pipe, or fails to."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.authority = Path(directory.name) / 'xvfb.auth'
+        for replacement in (patch('browser.MACOS', False), patch('browser.WINDOWS', False),
+                            patch('browser.shutil.which', return_value='/usr/bin/Xvfb')):
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    def start(self, report):
+        self.server = Mock()
+
+        def fake_xvfb(command, pass_fds, **_):
+            self.command = command
+            if report is OSError:
+                raise OSError('not executable')
+            os.write(pass_fds[0], report)
+            return self.server
+
+        with patch('browser.subprocess.Popen', side_effect=fake_xvfb):
+            return browser._virtual_display(self.authority)
+
+    def test_screen_needs_a_private_cookie(self):
+        self.assertEqual(self.start(b'7\n'), (self.server, ':7'))
+        self.assertEqual(self.command[self.command.index('-auth') + 1], str(self.authority))
+        self.assertEqual(self.authority.stat().st_mode & 0o777, 0o600)
+        record = self.authority.read_bytes()
+        self.assertTrue(record.startswith(b'\xff\xff\x00\x00\x00\x00\x00\x12MIT-MAGIC-COOKIE-1\x00\x10'))
+        self.assertEqual(len(record), 2 + 2 + 2 + 2 + 18 + 2 + 16)
+        self.server.kill.assert_not_called()
+
+    def test_failed_start_fails_loudly(self):
+        for report in (b'', OSError):
+            with self.subTest(report=report), self.assertRaisesRegex(RuntimeError, '^virtual_display_start_failed$'):
+                self.start(report)
+            self.assertFalse(self.authority.exists())
+        self.server.kill.assert_not_called()  # Popen raised: there is no server to stop.
+
+    def test_silent_server_is_stopped(self):
+        with self.assertRaisesRegex(RuntimeError, '^virtual_display_start_failed$'):
+            self.start(b'not-a-number\n')
+        self.server.kill.assert_called_once()
+        self.server.wait.assert_called_once()
 
 
 class FocusHandoffTests(unittest.TestCase):
@@ -114,7 +180,8 @@ class LaunchTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        for target, value in [('browser.STATE', root / 'state'), ('browser.PROFILE', root / 'profile'),
+        self.state = root / 'state'
+        for target, value in [('browser.STATE', self.state), ('browser.PROFILE', root / 'profile'),
                               ('browser.USERNAME', USER['username']), ('browser.ACCOUNT_UID', USER['uid'])]:
             self.replace(target, value)
         self.launch = self.replace('browser.subprocess.Popen')
@@ -124,6 +191,8 @@ class LaunchTests(unittest.TestCase):
         self.replace('browser.Browser.goto')
         self.replace('browser.Browser._activate_page')  # This fixture isolates OS launch and parking behavior.
         self.park = self.replace('browser.Browser._park_window')
+        self.screen = SimpleNamespace(terminate=Mock(), wait=Mock(), kill=Mock())
+        self.display = self.replace('browser._virtual_display', return_value=(self.screen, ':7'))
         self.front = self.replace('browser._front_app', return_value='com.example.editor')
 
     def replace(self, target, *args, **kwargs):
@@ -143,7 +212,34 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn('--window-position=-20000,-20000', self.arguments())
         self.park.assert_called_once()
 
-    def test_other_platforms_launch_as_before(self):
+    def test_linux_launch_draws_on_a_private_screen_and_stops_it(self):
+        with patch('browser.MACOS', False), patch('browser.WINDOWS', False), patch('browser._hidden_window', return_value={}), \
+                patch('browser._lock'), patch.dict('os.environ', {'WAYLAND_DISPLAY': 'wayland-0', 'DISPLAY': ':1'}):
+            with browser.Browser(recover_login=False) as session:
+                self.assertEqual(session.front_app, '')
+                self.screen.terminate.assert_not_called()
+        self.assertIn('--ozone-platform=x11', self.arguments())
+        self.assertNotIn('--window-position=-20000,-20000', self.arguments())
+        env = self.launch.call_args.kwargs['env']
+        self.assertEqual(env['DISPLAY'], ':7')
+        self.display.assert_called_once_with(self.state / 'xvfb.auth')
+        self.assertEqual(env['XAUTHORITY'], str(self.state / 'xvfb.auth'))
+        self.assertNotIn('WAYLAND_DISPLAY', env)
+        self.screen.terminate.assert_called_once()
+        self.park.assert_not_called()
+        self.front.assert_not_called()
+
+    def test_linux_on_desktop_skips_the_private_screen(self):
+        with patch('browser.MACOS', False), patch('browser.WINDOWS', False), patch('browser._hidden_window', return_value={}), \
+                patch('browser._lock'):
+            with browser.Browser(recover_login=False, on_desktop=True):
+                pass
+        self.display.assert_not_called()
+        self.assertNotIn('--ozone-platform=x11', self.arguments())
+        self.assertNotIn('env', self.launch.call_args.kwargs)
+        self.park.assert_not_called()
+
+    def test_windows_launch_off_screen_without_parking(self):
         with patch('browser.MACOS', False), patch('browser.WINDOWS', True), patch('browser._hidden_window', return_value={}), \
                 patch('browser._lock'):
             with browser.Browser(recover_login=False) as session:

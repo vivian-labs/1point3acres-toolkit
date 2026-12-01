@@ -1,13 +1,15 @@
-"""Credentials protected by the OS: Windows DPAPI, or the macOS login keychain via /usr/bin/security."""
+"""Credentials protected by the OS: Windows DPAPI, the macOS login keychain via /usr/bin/security, or the Linux
+Secret Service (GNOME Keyring, KWallet) via secret-tool."""
 import ctypes
 import json
 import subprocess
 import sys
 from ctypes import wintypes
-from settings import STATE, USERNAME, CREDENTIAL_SERVICE
+from settings import STATE, USERNAME, CREDENTIAL_SERVICE, CREDENTIAL_STORE_TIMEOUT
 
 PLATFORM = sys.platform
 SECURITY = '/usr/bin/security'
+SECRET_TOOL = 'secret-tool'
 
 
 class Blob(ctypes.Structure):
@@ -36,12 +38,34 @@ def storage_backend():
         return 'windows_dpapi'
     if PLATFORM == 'darwin':
         return 'macos_keychain'
+    if PLATFORM.startswith('linux'):
+        return 'linux_secret_service'
     raise RuntimeError('unsupported_credential_platform')
 
 
-def _security(*arguments, stdin=None):
-    result = subprocess.run([SECURITY, *arguments], capture_output=True, text=True, input=stdin)
+def _run(command, stdin, **options):
+    # A locked keychain or keyring waits for an unlock prompt that nobody may answer.
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, input=stdin, timeout=CREDENTIAL_STORE_TIMEOUT,
+                                **options)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('credential_store_timeout') from None
     return result.returncode, result.stdout
+
+
+def _security(*arguments, stdin=None):
+    return _run([SECURITY, *arguments], stdin)
+
+
+def _secret_tool(*arguments, stdin=None):
+    try:
+        return _run([SECRET_TOOL, *arguments], stdin, encoding='utf-8')
+    except FileNotFoundError:
+        raise RuntimeError('secret_tool_not_installed') from None
+
+
+def _secret_attributes(username):
+    return 'service', CREDENTIAL_SERVICE, 'account', username
 
 
 def save_credentials(username, password):
@@ -52,6 +76,14 @@ def save_credentials(username, password):
     if backend == 'windows_dpapi':
         encrypted = transform(json.dumps({'username': username, 'password': password}).encode('utf-8'), True)
         (STATE / 'credentials.dpapi').write_bytes(encrypted)
+        return backend
+    if backend == 'linux_secret_service':
+        if not password.isprintable():  # Text-mode reads turn '\r' into '\n'.
+            raise ValueError('unsupported_password_characters')
+        # secret-tool takes all of a piped stdin as the secret, so no trailing newline.
+        code, _ = _secret_tool('store', '--label=' + CREDENTIAL_SERVICE, *_secret_attributes(username), stdin=password)
+        if code:
+            raise RuntimeError('keyring_credential_save_failed')
         return backend
     # /usr/bin/security prints anything but printable ASCII back as hex, which a later read could not tell apart.
     if not password.isascii() or not password.isprintable():
@@ -72,6 +104,11 @@ def load_credentials():
         if not path.exists():
             raise RuntimeError('login_required_credentials_not_configured')
         return json.loads(transform(path.read_bytes(), False))
+    if backend == 'linux_secret_service':
+        code, output = _secret_tool('lookup', *_secret_attributes(USERNAME))
+        if code or not output:
+            raise RuntimeError('login_required_credentials_not_configured')
+        return {'username': USERNAME, 'password': output}
     code, output = _security('find-generic-password', '-a', USERNAME, '-s', CREDENTIAL_SERVICE, '-w')
     if code:
         raise RuntimeError('login_required_credentials_not_configured')
